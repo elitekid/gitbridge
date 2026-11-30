@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 pub const BASE_BRANCH_ORDER: [&str; 3] = ["production", "main", "master"];
 pub const IN_PROGRESS_MARKS: [&str; 5] = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"];
 /// 번들에서 받을 때 서브모듈 원격에 접속하지 않는다. --atomic 같은 추가 옵션은 뒤에 붙인다.
-pub const BUNDLE_FETCH: [&str; 3] = ["fetch", "--no-tags", "--no-recurse-submodules"];
+/// --no-auto-maintenance: 받을 때마다 maintenance --auto 가 1.5~1.9초 돌고 pack 이 쌓이므로 끈다. 적용이 끝난 뒤 저장소마다 한 번 돌린다(apply::run_auto_maintenance).
+pub const BUNDLE_FETCH: [&str; 4] = ["fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance"];
 pub const SUMMARY_NAMES: usize = 20;
 pub const V2_MANIFEST: &str = "refs/gitbridge/v2/manifest";
 pub const V2_DEVNET: &str = "refs/gitbridge/v2/devnet/";

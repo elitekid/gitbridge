@@ -144,6 +144,11 @@ pub fn append_history(o: &Outcome, repo: &str, bundle: Option<&str>) -> R<()> {
 
 /// bundle 은 실제 파일(이름·SHA 계산용), shown 은 기록의 bundle 칸에 보일 값.
 pub fn append_history_shown(o: &Outcome, repo: &str, bundle: Option<&str>, shown: &str) -> R<()> {
+    append_history_sha(o, repo, bundle, shown, None)
+}
+
+/// sha 가 Some(비어 있지 않음)이면 그 값을 쓰고, 아니면 bundle 파일에서 계산한다(이미 구한 SHA-256 을 다시 읽지 않으려는 길).
+pub fn append_history_sha(o: &Outcome, repo: &str, bundle: Option<&str>, shown: &str, sha: Option<&str>) -> R<()> {
     let bundle_path = bundle.unwrap_or("");
     let name = if bundle_path.is_empty() {
         String::new()
@@ -153,7 +158,11 @@ pub fn append_history_shown(o: &Outcome, repo: &str, bundle: Option<&str>, shown
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default()
     };
-    let sha = if bundle_path.is_empty() { String::new() } else { file_sha256(bundle_path).unwrap_or_default() };
+    let sha: String = match sha.filter(|s| !s.is_empty()) {
+        Some(s) => s.to_string(),
+        None if bundle_path.is_empty() => String::new(),
+        None => file_sha256(bundle_path).unwrap_or_default(),
+    };
 
     // preserve_order 이므로 넣은 순서가 그대로 나간다.
     let mut m = Map::new();

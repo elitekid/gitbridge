@@ -672,7 +672,7 @@ fn order_chained(rows: &mut Vec<Row>) {
 fn record(row: &Row, o: &Outcome) {
     // ZIP 에서 푼 번들은 임시 경로 대신 "ZIP 경로 > 안의 이름"을 남긴다(1.0.5 와 같다).
     let shown = if row.archive.is_empty() { row.path.clone() } else { format!("{} > {}", row.archive, base_name(&row.path)) };
-    if let Err(e) = crate::store::append_history_shown(o, &row.repo, Some(&row.path), &shown) {
+    if let Err(e) = crate::store::append_history_sha(o, &row.repo, Some(&row.path), &shown, Some(row.sha.as_str())) {
         crate::log::say(&format!("기록을 남기지 못했습니다: {}", e));
     }
 }
@@ -995,6 +995,17 @@ fn run_apply_rows(rows: &mut [Row], mut pending: Vec<usize>, apply: bool, settin
         if changed {
             if let Err(e) = crate::store::save_settings(settings) {
                 out.push(Outcome::stop(e));
+            }
+        }
+        // 번들을 받을 때 끈 자동 유지보수를, 시도한 저장소마다 한 번씩 돌린다(취소된 경우도 포함).
+        let mut maintained: HashSet<String> = HashSet::new();
+        for &i in &attempted {
+            let repo = rows[i].repo.as_str();
+            if repo.is_empty() {
+                continue;
+            }
+            if maintained.insert(norm_path(repo)) {
+                crate::apply::run_auto_maintenance(repo);
             }
         }
         let ok_n = rows.iter().filter(|r| r.result.as_ref().map(|o| o.ok).unwrap_or(false)).count();

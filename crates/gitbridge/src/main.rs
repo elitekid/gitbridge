@@ -153,6 +153,8 @@ fn run(cmd: &str, rest: &[String]) -> Result<ExitCode, String> {
             let (bundle, repo) = (a.need("bundle")?, a.need("repo")?);
             init_log(a.flag("json"));
             let o = apply::apply(bundle, repo, a.flag("sync-all"));
+            // 번들을 받을 때 끈 자동 유지보수를 끝에 한 번 돌린다(결과에는 영향 없음).
+            apply::run_auto_maintenance(repo);
             record(&o, repo, Some(bundle));
             Ok(show(&o, a.flag("json")))
         }

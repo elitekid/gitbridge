@@ -23,6 +23,25 @@ fn needs_prereq(v: &GitRes) -> bool {
     ["prerequisite", "requires", "lacks"].iter().any(|k| t.contains(k))
 }
 
+/// 번들을 받을 때 끈 자동 유지보수를 저장소마다 한 번 돌린다. 실패해도 적용 결과에는 영향이 없고 로그만 남긴다.
+pub fn run_auto_maintenance(repo: &str) {
+    if repo.is_empty() || !Path::new(repo).is_dir() {
+        return;
+    }
+    let git = match Git::open(repo) {
+        Ok(g) => g,
+        Err(e) => {
+            say(&format!("자동 유지보수를 돌리지 못했습니다({}): {}", repo, e));
+            return;
+        }
+    };
+    match git.q(&["maintenance", "run", "--auto"]) {
+        Ok(r) if r.ok() => say(&format!("자동 유지보수를 마쳤습니다({})", repo)),
+        Ok(r) => say(&format!("자동 유지보수를 돌리지 못했습니다({}): {}", repo, r.detail().lines().next().unwrap_or(""))),
+        Err(e) => say(&format!("자동 유지보수를 돌리지 못했습니다({}): {}", repo, e.to_string().lines().next().unwrap_or(""))),
+    }
+}
+
 fn committed(r: R<GitRes>) -> bool {
     matches!(r, Ok(x) if x.ok())
 }
@@ -156,7 +175,7 @@ fn feature_inner(git: &Git, bundle: &str, undo: &mut UndoLog, temp: &mut Vec<Str
     let v = git.run(&["bundle", "verify", bundle])?;
     if !v.ok() {
         if needs_prereq(&v) {
-            return Ok(Outcome::stop("이 번들이 기대는 커밋이 저장소에 없다는 이유로 적용하지 못했습니다. 같은 브랜치의 이전 번들을 먼저 넣었는지, 서버 기준 브랜치가 받아졌는지 확인해 주세요."));
+            return Ok(Outcome::stop("이 번들이 기대는 커밋이 저장소에 없다는 이유로 적용하지 못했습니다. 같은 브랜치의 이전 번들을 먼저 넣었는지, 서버 기준 브랜치가 받아졌는지 확인해 주세요. 기준 번들을 먼저 적용하거나, 보내는 쪽에서 '전체를 담은 번들'을 켜고 다시 만들어 오세요."));
         }
         return Ok(Outcome::stop(format!("번들 검증에 실패했습니다. 파일이 깨졌을 수 있습니다.\n{}", v.err)));
     }
@@ -563,7 +582,7 @@ pub(crate) fn apply_base_value(git: &Git, branch: &str, new_oid: &str, kind_pref
     if kind == "기준 갱신" {
         let excl = orig.as_ref().map(|o| format!("^{}", o));
         let mut commits = match &excl {
-            Some(x) => log_commits(git, &[n, x.as_str()]),
+            Some(x) => log_commits(git, &["-n", "50", n, x.as_str()]),
             None => log_commits(git, &["-n", "50", n]),
         };
         commits.truncate(50);
@@ -735,14 +754,41 @@ fn repository_inner(git: &Git, bundle: &str, undo: &mut UndoLog, temp: &mut Vec<
     // 원본 보관 참조. 번들에 없는 브랜치·태그는 매니페스트 값이 이 저장소에 있어야 한다.
     let mut devnet: BTreeMap<String, String> = BTreeMap::new();
     let mut missing_tags: Vec<String> = Vec::new();
+    // 확인할 oid 를 모아 cat-file --batch-check 한 번으로 확인한다.
+    let mut query = String::new();
     for (nm, o) in &heads {
-        if !head.heads.contains_key(nm) && !git.q(&["cat-file", "-e", o])?.ok() {
+        if !head.heads.contains_key(nm) {
+            query.push_str(o);
+            query.push('\n');
+        }
+    }
+    for (nm, o) in &tags {
+        if !head.tags.contains_key(nm) {
+            query.push_str(o);
+            query.push('\n');
+        }
+    }
+    let mut absent: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if !query.is_empty() {
+        let r = git.input(&["cat-file", "--batch-check"], &query, true)?;
+        if !r.ok() {
+            return Ok(Outcome::stop(format!("저장소 개체를 확인하지 못했습니다.\n{}", r.detail())));
+        }
+        for line in r.out.lines() {
+            let mut it = line.split_whitespace();
+            if let (Some(oid), Some("missing")) = (it.next(), it.next()) {
+                absent.insert(oid.to_string());
+            }
+        }
+    }
+    for (nm, o) in &heads {
+        if !head.heads.contains_key(nm) && absent.contains(o.as_str()) {
             return Ok(Outcome::stop(format!("바뀐 부분만 담은 번들이 기대는 브랜치 {} 의 커밋이 저장소에 없습니다. 앞선 번들을 먼저 적용했는지 확인해 주세요.", nm)));
         }
         devnet.insert(format!("{}heads/{}", V2_DEVNET, nm), o.clone());
     }
     for (nm, o) in &tags {
-        if !head.tags.contains_key(nm) && !git.q(&["cat-file", "-e", o])?.ok() {
+        if !head.tags.contains_key(nm) && absent.contains(o.as_str()) {
             missing_tags.push(nm.clone());
             continue;
         }
