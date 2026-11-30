@@ -46,7 +46,14 @@ struct Row {
     temp_dir: String,
     /// 이 줄만 '전체 동기화'로 적용한다(파일 목록 모드에서 plan 줄이 정한다).
     sync_all: bool,
+    /// sha 를 구할 때의 파일 크기·수정 시각. 적용 전에 파일이 바뀌었으면 기록에서 sha 를 다시 구한다.
+    stamp: Option<(u64, std::time::SystemTime)>,
     result: Option<Outcome>,
+}
+
+fn file_stamp(path: &str) -> Option<(u64, std::time::SystemTime)> {
+    let m = fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?))
 }
 
 #[derive(Debug, Clone)]
@@ -671,8 +678,10 @@ fn order_chained(rows: &mut Vec<Row>) {
 
 fn record(row: &Row, o: &Outcome) {
     // ZIP 에서 푼 번들은 임시 경로 대신 "ZIP 경로 > 안의 이름"을 남긴다(1.0.5 와 같다).
+    // 큐에 올린 뒤 같은 경로의 파일이 바뀌었으면 미리 구한 sha 를 쓰지 않고 기록할 때 다시 구한다.
+    let sha = if row.stamp.is_some() && file_stamp(&row.path) == row.stamp { Some(row.sha.as_str()) } else { None };
     let shown = if row.archive.is_empty() { row.path.clone() } else { format!("{} > {}", row.archive, base_name(&row.path)) };
-    if let Err(e) = crate::store::append_history_sha(o, &row.repo, Some(&row.path), &shown, Some(row.sha.as_str())) {
+    if let Err(e) = crate::store::append_history_sha(o, &row.repo, Some(&row.path), &shown, sha) {
         crate::log::say(&format!("기록을 남기지 못했습니다: {}", e));
     }
 }
@@ -762,6 +771,7 @@ fn read_rows(
     for (b, _, _) in items {
         let mut row = Row { path: b.path.clone(), archive: b.archive.clone(), temp_dir: b.temp_dir.clone(), ..Default::default() };
         let built = (|| -> R<bool> {
+            row.stamp = file_stamp(&b.path);
             let sha = file_sha256(&b.path)?;
             row.sha = sha.clone();
             if !known_sha.insert(sha.clone()) {

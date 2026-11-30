@@ -856,7 +856,7 @@ pub fn ui(st: &mut AppState, ui: &mut egui::Ui) {
                     if ex.scope == Scope::Feature {
                         // 작업 브랜치 번들은 기본이 기준 브랜치에서 갈라진 뒤만이고, 체크하면 전체 이력을 담는다.
                         ui.checkbox(&mut ex.full, "전체를 담은 번들");
-                        widgets::small(ui, "끄면 기준 브랜치(origin 의 develop·test·production·main·master 가운데 가장 가까운 것)에서 갈라진 뒤만 담습니다. 받는 쪽에 기준 이력이 없거나 새 저장소를 만들 때만 켜세요.");
+                        widgets::small(ui, "끄면 기준 브랜치(origin 의 develop·test·production·main·master 가운데 가장 가까운 것)에서 갈라진 뒤만 담습니다. 받는 쪽 저장소에 기준 브랜치 이력이 없을 때만 켜세요.");
                     } else {
                         ui.checkbox(&mut ex.full, "전체를 담은 번들 (새 저장소를 만들 수 있음)");
                     }

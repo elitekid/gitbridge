@@ -54,7 +54,6 @@ pub fn pick_feature_base(git: &Git, tip: &str) -> R<Result<FeatureBase, String>>
     }
     let have: std::collections::HashSet<&str> = r.lines().into_iter().collect();
     let mut found = 0usize;
-    let mut no_common = 0usize;
     let mut already: Option<String> = None;
     let mut best: Option<FeatureBase> = None;
     for b in FEATURE_BASE_ORDER {
@@ -65,38 +64,38 @@ pub fn pick_feature_base(git: &Git, tip: &str) -> R<Result<FeatureBase, String>>
         found += 1;
         let mbr = git.q(&["merge-base", &full_ref, tip])?;
         if mbr.code == 1 {
-            no_common += 1;
             continue;
         }
         if !mbr.ok() {
             return Err(mbr.detail().to_string());
         }
         let mb = mbr.out.trim().to_string();
-        if mb == tip {
-            if already.is_none() {
-                already = Some(format!("origin/{}", b));
+        // 끝이 이미 기준에 들어 있으면 커밋 0개로 겨루게 한다. 가장 가까운 기준이 이것이면 아래에서 전체 이력으로 돌린다.
+        let n: u64 = if mb == tip {
+            0
+        } else {
+            let cr = git.q(&["rev-list", "--count", tip, &format!("^{}", mb)])?;
+            if !cr.ok() {
+                return Err(cr.detail().to_string());
             }
-            continue;
-        }
-        let cr = git.q(&["rev-list", "--count", tip, &format!("^{}", mb)])?;
-        if !cr.ok() {
-            return Err(cr.detail().to_string());
-        }
-        let n: u64 = cr.out.trim().parse().map_err(|_| format!("커밋 수를 읽지 못했습니다: {}", cr.out.trim()))?;
+            cr.out.trim().parse().map_err(|_| format!("커밋 수를 읽지 못했습니다: {}", cr.out.trim()))?
+        };
         if best.as_ref().map_or(true, |x| n < x.n) {
             best = Some(FeatureBase { name: format!("origin/{}", b), mb, n });
         }
     }
     if let Some(b) = best {
-        return Ok(Ok(b));
+        if b.mb != tip {
+            return Ok(Ok(b));
+        }
+        already = Some(b.name);
     }
     if found == 0 {
         return Ok(Err("로컬에 origin 기준 브랜치(develop·test·production·main·master)가 없습니다".into()));
     }
-    let why = match (&already, no_common) {
-        (Some(a), 0) => format!("브랜치 끝이 이미 기준 브랜치({})에 들어 있습니다", a),
-        (Some(a), _) => format!("브랜치 끝이 이미 기준 브랜치({})에 들어 있거나 기준 브랜치와 공통 조상이 없습니다", a),
-        (None, _) => "기준 브랜치와 공통 조상이 없습니다".to_string(),
+    let why = match &already {
+        Some(a) => format!("브랜치 끝이 이미 가장 가까운 기준 브랜치({})에 들어 있습니다", a),
+        None => "기준 브랜치와 공통 조상이 없습니다".to_string(),
     };
     Ok(Err(why))
 }
