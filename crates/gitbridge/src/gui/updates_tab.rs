@@ -41,6 +41,15 @@ pub fn ui(st: &mut AppState, ui: &mut egui::Ui) {
         }
         ui.add_space(8.0);
 
+        ui.label(RichText::new("2.0.5").bold().size(16.0));
+        for l in [
+            "내보내기 탭에서 저장소 하나에 작업 브랜치를 여러 개 골라, 브랜치마다 번들을 만들 수 있습니다. 브랜치 칸을 펼치면 체크칸이 있고, 닫으면 'feature/a 외 N' 으로 보입니다. 번들이 2개 이상이면 ZIP 으로 묶습니다.",
+            "고른 브랜치 목록은 설정에 함께 저장되며, 옛 버전에서도 첫 브랜치는 그대로 읽힙니다.",
+        ] {
+            ui.label(format!("- {}", l));
+        }
+        ui.add_space(6.0);
+
         ui.label(RichText::new("2.0.4").bold().size(16.0));
         for l in [
             "번들 만들기 탭의 작업 브랜치 목록이, 앱 밖에서 만든 브랜치를 보고 있는 동안 몇 초 안에 자동으로 반영됩니다. 이전에는 [새 저장소 다시 찾기]를 눌러야 보였습니다.",
