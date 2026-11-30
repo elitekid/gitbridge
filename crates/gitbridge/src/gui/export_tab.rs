@@ -114,6 +114,8 @@ pub struct BranchInfo {
     current: Option<String>,
     /// 저장소 폴더가 있는지(뒤에서 읽을 때 한 번만 본다. 그리는 중에는 stat 을 부르지 않는다).
     exists: bool,
+    /// 브랜치 목록을 끝까지 읽었는지. 거짓(폴더 없음·저장소 열기 실패·for-each-ref 실패)이면 list 가 비어도 저장된 선택을 건드리지 않는다.
+    read_ok: bool,
 }
 
 /// 1.0.5 _get_local_feature_info: 로컬 브랜치 가운데 feature/·hotfix/ 만(대소문자 무시), 대소문자 무시 정렬. HEAD 표시가 현재 브랜치.
@@ -131,6 +133,7 @@ fn read_branch_info(repo: &str) -> BranchInfo {
         Ok(r) if r.ok() => r,
         _ => return info,
     };
+    info.read_ok = true;
     for line in r.out.lines() {
         let mut it = line.trim_end_matches('\r').splitn(2, '\t');
         let name = it.next().unwrap_or("").trim();
@@ -148,7 +151,8 @@ fn read_branch_info(repo: &str) -> BranchInfo {
     info
 }
 
-/// 뒤에서 읽은 결과를 받고, 다시 읽을 일이 있으면 시작한다. 1.0.5 처럼 목록에 없는 저장된 브랜치는 현재 브랜치로 바꿔 저장한다.
+/// 뒤에서 읽은 결과를 받고, 다시 읽을 일이 있으면 시작한다. 목록을 제대로 읽었으면 체크아웃 위치와 상관없이 목록에 없는 저장된 브랜치를 빼고,
+/// 남은 것이 없으면 현재 작업 브랜치 하나(없으면 빈 선택)로 저장한다. 읽기에 실패한 저장소는 저장된 선택을 그대로 둔다.
 fn pump_branches(st: &mut AppState, ctx: &egui::Context) {
     let mut done: Option<(Vec<(String, BranchInfo)>, std::time::Duration)> = None;
     if let Some(rx) = &st.export.branch_rx {
@@ -174,10 +178,10 @@ fn pump_branches(st: &mut AppState, ctx: &egui::Context) {
             let k = path_key(entry_path(e));
             let sel = entry_features(e);
             if let Some(info) = st.export.branches.get(&k) {
-                if let Some(cur) = &info.current {
+                if info.read_ok {
                     let mut kept: Vec<String> = sel.iter().filter(|n| info.list.iter().any(|l| l == *n)).cloned().collect();
                     if kept.is_empty() {
-                        kept = vec![cur.clone()];
+                        kept = info.current.iter().cloned().collect();
                     }
                     if kept != sel {
                         set_features(e, &kept);
@@ -1111,13 +1115,8 @@ pub fn ui(st: &mut AppState, ui: &mut egui::Ui) {
                                                     }
                                                 }
                                                 if changed {
-                                                    // info.list 순서를 따르고, 목록에 없는 것은 뒤에 그대로 둔다.
-                                                    let mut sorted: Vec<String> = info.list.iter().filter(|n| cur.iter().any(|x| x == *n)).cloned().collect();
-                                                    for x in &cur {
-                                                        if !info.list.iter().any(|n| n == x) {
-                                                            sorted.push(x.clone());
-                                                        }
-                                                    }
+                                                    // info.list 순서를 따른다. 목록에 없는 이름은 체크칸이 없어 끌 수 없으니 남기지 않는다.
+                                                    let sorted: Vec<String> = info.list.iter().filter(|n| cur.iter().any(|x| x == *n)).cloned().collect();
                                                     pick = Some(sorted);
                                                 }
                                             });
