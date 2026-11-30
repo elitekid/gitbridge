@@ -854,9 +854,9 @@ pub fn ui(st: &mut AppState, ui: &mut egui::Ui) {
                         });
                     }
                     if ex.scope == Scope::Feature {
-                        // 1.0.5 와 같게 작업 브랜치 번들은 늘 전체 이력을 담는다(받는 쪽에 기준 이력이 없어도 적용된다).
-                        let mut on = true;
-                        ui.add_enabled(false, egui::Checkbox::new(&mut on, "전체를 담은 번들 (작업 브랜치는 늘 전체 이력)"));
+                        // 작업 브랜치 번들은 기본이 기준 브랜치에서 갈라진 뒤만이고, 체크하면 전체 이력을 담는다.
+                        ui.checkbox(&mut ex.full, "전체를 담은 번들");
+                        widgets::small(ui, "끄면 기준 브랜치(origin 의 develop·test·production·main·master 가운데 가장 가까운 것)에서 갈라진 뒤만 담습니다. 받는 쪽에 기준 이력이 없거나 새 저장소를 만들 때만 켜세요.");
                     } else {
                         ui.checkbox(&mut ex.full, "전체를 담은 번들 (새 저장소를 만들 수 있음)");
                     }
@@ -1332,7 +1332,7 @@ fn start_make(st: &mut AppState) {
     let feats = feature_map(st);
     let base_text = st.export.base_branch.trim().to_string();
     let out_dir = st.export.out_dir.trim().to_string();
-    let full = st.export.full || scope == "feature";
+    let full = st.export.full;
     if repos.is_empty() {
         st.notice = "체크한 저장소가 없습니다. 목록에 저장소를 넣고 체크해 주세요.".into();
         return;
@@ -1430,7 +1430,7 @@ fn start_preview(st: &mut AppState) {
     let scope = st.export.scope.key().to_string();
     let feats = feature_map(st);
     let base_text = st.export.base_branch.trim().to_string();
-    let full = st.export.full || scope == "feature";
+    let full = st.export.full;
     // (jobs 는 아래 검사 뒤에 만든다)
     if repos.is_empty() {
         st.notice = "체크한 저장소가 없습니다. 목록에 저장소를 넣고 체크해 주세요.".into();

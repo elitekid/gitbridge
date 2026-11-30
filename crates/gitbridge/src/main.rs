@@ -15,6 +15,7 @@ const USAGE: &str = "\
   export  --repo P [--kind base|standard|all] [--branch B] [--full] --out DIR
           (--kind 를 빼면 base. 1.0.5 의 --scope·--base-branch 도 같은 뜻으로 받는다)
   create  --repo P --branch B --out DIR [--full]
+          (--full 이 없으면 origin 기준 브랜치에서 갈라진 뒤만 담는다)
   refresh --repo P
   apply   --bundle F --repo P [--sync-all]
   restore --bundle F --dest P

@@ -1,5 +1,6 @@
 //! 번들 만들기 미리보기(읽기만). 만들기 전에 "이번에 무엇이 담길지"를 줄로 보여 준다.
 //! git 읽기 명령(Git::q)과 ls-remote 만 쓰고, 참조·파일·표식을 바꾸지 않는다.
+//! 작업 브랜치는 origin 기준 브랜치에서 갈라진 지점 뒤만 담는 것으로 미리 본다(지난번 위치 표식은 기준·표준 번들만 쓴다).
 //! 서버 최신화(fetch)도 하지 않으므로 서버 끝 커밋이 이 PC 에 아직 없으면 커밋 수는 "확인 불가"로 낸다.
 
 use gitbridge_core::export::{pick_base_branch, server_heads, EXPORTED_STANDARD, MARK_ROOT};
@@ -171,15 +172,23 @@ fn feature(git: &Git, branch: Option<&str>, full: bool, out: &mut Vec<String>) -
         },
         Err(e) => out.push(format!("서버를 읽지 못했습니다(최신화에서 멈출 수 있습니다): {}", e.lines().next().unwrap_or(""))),
     }
-    let (kind, line) = judge(git, name, &tip, full)?;
-    out.push(line);
-    out.push(
-        match kind {
-            "same" => "예상: 바뀐 것이 없어 전체를 담은 번들로 다시 만듭니다",
-            "incr" => "예상: 바뀐 부분만 담은 번들",
-            _ => "예상: 전체를 담은 번들",
+    // 작업 브랜치는 지난번 표식이 아니라 기준 브랜치에서 갈라진 지점으로 범위를 정한다(만들기와 같은 판정).
+    if full {
+        let n = count(git, &[tip.as_str()]);
+        out.push(format!("{}: 전체를 담아 만듭니다(전체 옵션). 커밋 {}", name, n_text(&n)));
+        out.push("예상: 전체를 담은 번들".to_string());
+        return Ok(());
+    }
+    match gitbridge_core::create::pick_feature_base(git, &tip)? {
+        Ok(b) => {
+            out.push(format!("{}: 기준 {} 에서 갈라진 뒤만 — 갈라진 지점 {} 이후 커밋 {}개", name, b.name, short(&b.mb), b.n));
+            out.push(format!("예상: 기준 브랜치에서 갈라진 뒤만 담은 번들(받는 쪽에 {} 이력이 있어야 적용됩니다)", b.name));
         }
-        .to_string(),
-    );
+        Err(why) => {
+            let n = count(git, &[tip.as_str()]);
+            out.push(format!("{}: {} — 전체를 담아 만듭니다. 커밋 {}", name, why, n_text(&n)));
+            out.push("예상: 전체를 담은 번들".to_string());
+        }
+    }
     Ok(())
 }

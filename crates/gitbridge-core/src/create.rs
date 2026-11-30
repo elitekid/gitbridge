@@ -1,5 +1,5 @@
 //! 작업 PC → 원본 feature·hotfix 번들 만들기(1.0.5 create.py).
-//! 2.0.0 은 지난번 뽑은 끝(refs/oqms-export/<브랜치>)이 조상이면 증분으로 만들고, 검증 뒤에만 표식을 옮긴다.
+//! 기본은 origin 기준 브랜치에서 갈라진 지점(merge-base) 뒤만 담고, 전체 옵션을 켜야 전체 이력을 담는다. 지난번 위치 표식(refs/oqms-export/<브랜치>)은 검증 뒤에 옮기기만 한다.
 
 use crate::export::{absolute_out_dir, count, ensure_out_dir, log_lines, MARK_ROOT};
 use crate::gitrun::{acquire_export_lock, ExportLock, Git};
@@ -29,6 +29,76 @@ fn branch_only_tags(git: &Git, tip: &str, since: Option<&str>) -> R<Vec<(String,
     }
     tags.sort();
     Ok(tags)
+}
+
+/// 피처 번들이 기댈 기준 브랜치 후보(같은 커밋 수면 이 순서).
+pub const FEATURE_BASE_ORDER: [&str; 5] = ["develop", "test", "production", "main", "master"];
+
+/// 피처 번들의 기준: 이름("origin/develop" 꼴), 갈라진 지점 커밋, 그 뒤 커밋 수.
+pub struct FeatureBase {
+    pub name: String,
+    pub mb: String,
+    pub n: u64,
+}
+
+/// Ok(Ok(기준)) 또는 Ok(Err(전체 이력으로 만드는 이유 한 줄)). git 실행 자체 실패만 바깥 Err.
+pub fn pick_feature_base(git: &Git, tip: &str) -> R<Result<FeatureBase, String>> {
+    let mut args = vec!["for-each-ref".to_string(), "--format=%(refname)".into()];
+    for b in FEATURE_BASE_ORDER {
+        args.push(format!("refs/remotes/origin/{}", b));
+    }
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let r = git.q(&a)?;
+    if !r.ok() {
+        return Err(r.detail().to_string());
+    }
+    let have: std::collections::HashSet<&str> = r.lines().into_iter().collect();
+    let mut found = 0usize;
+    let mut no_common = 0usize;
+    let mut already: Option<String> = None;
+    let mut best: Option<FeatureBase> = None;
+    for b in FEATURE_BASE_ORDER {
+        let full_ref = format!("refs/remotes/origin/{}", b);
+        if !have.contains(full_ref.as_str()) {
+            continue;
+        }
+        found += 1;
+        let mbr = git.q(&["merge-base", &full_ref, tip])?;
+        if mbr.code == 1 {
+            no_common += 1;
+            continue;
+        }
+        if !mbr.ok() {
+            return Err(mbr.detail().to_string());
+        }
+        let mb = mbr.out.trim().to_string();
+        if mb == tip {
+            if already.is_none() {
+                already = Some(format!("origin/{}", b));
+            }
+            continue;
+        }
+        let cr = git.q(&["rev-list", "--count", tip, &format!("^{}", mb)])?;
+        if !cr.ok() {
+            return Err(cr.detail().to_string());
+        }
+        let n: u64 = cr.out.trim().parse().map_err(|_| format!("커밋 수를 읽지 못했습니다: {}", cr.out.trim()))?;
+        if best.as_ref().map_or(true, |x| n < x.n) {
+            best = Some(FeatureBase { name: format!("origin/{}", b), mb, n });
+        }
+    }
+    if let Some(b) = best {
+        return Ok(Ok(b));
+    }
+    if found == 0 {
+        return Ok(Err("로컬에 origin 기준 브랜치(develop·test·production·main·master)가 없습니다".into()));
+    }
+    let why = match (&already, no_common) {
+        (Some(a), 0) => format!("브랜치 끝이 이미 기준 브랜치({})에 들어 있습니다", a),
+        (Some(a), _) => format!("브랜치 끝이 이미 기준 브랜치({})에 들어 있거나 기준 브랜치와 공통 조상이 없습니다", a),
+        (None, _) => "기준 브랜치와 공통 조상이 없습니다".to_string(),
+    };
+    Ok(Err(why))
 }
 
 pub fn create_feature(repo: &str, branch: &str, out_dir: &str, full: bool) -> Outcome {
@@ -94,16 +164,26 @@ fn create_inner(
     // 표식을 옮길 때 예상값으로 쓸 시작 때의 값(커밋으로 벗기지 않은 값).
     let old_marker = ref_value(git, &marker)?;
 
-    // 증분 판정
+    // 담는 범위 판정: 전체 옵션이 없으면 기준 브랜치에서 갈라진 지점 뒤만 담는다(표식은 판정에 쓰지 않는다).
     let mut since: Option<String> = None;
+    let mut base_name: Option<String> = None;
+    let mut full_reason: Option<String> = None;
     if !full {
-        if let Some(mk) = ref_commit(git, &marker)? {
-            if mk == tip {
-                crate::log::say(&format!("{} 가 지난번 만든 뒤로 그대로라 전체를 담은 번들로 다시 만듭니다.", branch));
-            } else if is_ancestor(git, &mk, &tip)? {
-                since = Some(mk);
-            } else {
-                crate::log::say(&format!("지난번 보낸 {} 위치가 지금 브랜치에서 이어지지 않습니다 — 전체를 담은 번들로 만듭니다.", branch));
+        match pick_feature_base(git, &tip)? {
+            Ok(b) => {
+                crate::log::say(&format!(
+                    "작업 브랜치 {}: 기준 {} 에서 갈라진 지점 {} 뒤 커밋 {}개만 담습니다.",
+                    branch,
+                    b.name,
+                    b.mb.chars().take(8).collect::<String>(),
+                    b.n
+                ));
+                since = Some(b.mb);
+                base_name = Some(b.name);
+            }
+            Err(why) => {
+                crate::log::say(&format!("{} — 전체 이력을 담은 번들로 만듭니다.", why));
+                full_reason = Some(why);
             }
         }
     }
@@ -121,7 +201,7 @@ fn create_inner(
     };
     crate::log::say(&format!(
         "작업 브랜치 {}: {} = {} · 함께 담을 태그 {}개",
-        if since.is_some() { "바뀐 부분만" } else { "전체 이력" },
+        if since.is_some() { "기준에서 갈라진 뒤만" } else { "전체 이력" },
         branch,
         tip,
         tags.len()
@@ -171,16 +251,21 @@ fn create_inner(
     let mut o = Outcome::new("번들 생성", file.clone(), true);
     o.branch = Some(branch.into());
     o.commits = log_lines(git, &rng);
-    let mut note = format!(
-        "크기 {} 바이트 · {} · {} 커밋 {}개 · 태그 {}",
-        commas(file_size(&file)),
-        if since.is_some() { "바뀐 부분만 담은 번들" } else { "전체를 담은 번들" },
-        if since.is_some() { "지난번 뒤" } else { "전체 이력" },
-        n,
-        tag_text
-    );
+    let mut note = match &base_name {
+        Some(b) => format!(
+            "크기 {} 바이트 · 기준 {} 에서 갈라진 뒤만 담은 번들 · 커밋 {}개 · 태그 {}",
+            commas(file_size(&file)),
+            b,
+            n,
+            tag_text
+        ),
+        None => format!("크기 {} 바이트 · 전체를 담은 번들 · 전체 이력 커밋 {}개 · 태그 {}", commas(file_size(&file)), n, tag_text),
+    };
+    if let Some(why) = &full_reason {
+        note += &format!("\n전체 이력인 까닭: {}", why);
+    }
     if !mk.ok() {
-        note += "\n지난번 보낸 위치를 기록하지 못했습니다 — 다음 번엔 --full 로 만들어 주세요. 그사이 다른 작업이 그 기록을 바꿨을 수 있습니다.";
+        note += "\n지난번 보낸 위치 기록을 옮기지 못했습니다(번들은 정상입니다). 그사이 다른 작업이 그 기록을 바꿨을 수 있습니다.";
     }
     o.push_note = Some(note);
     o.file = Some(file);
