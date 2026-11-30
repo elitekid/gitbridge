@@ -1,6 +1,7 @@
 //! "번들 만들기" 탭. 저장소를 여러 개 두고 범위(기준 브랜치·주요 참조·전체·작업 브랜치)를 골라 번들을 만든다.
 //! 작업 브랜치(feature)는 서버 최신화 없이 지금 로컬 브랜치로 만든다(1.0.5 와 같음, 서버에 닿지 않는 작업 PC 용). 서버 상태를 반영하려면 서버 최신화 단추를 먼저 누른다.
 //! 만들기 전 미리보기는 export_preview 가 git 읽기 명령만으로 보여 준다.
+//! 작업 브랜치는 저장소 행 하나에 여러 개 골라(featureBranches, 옛 featureBranch 는 첫 값으로 함께 저장) (저장소, 브랜치) 쌍마다 번들 하나를 만든다.
 //! 저장소 목록은 1.0.5 settings.json 을 그대로 이어 쓴다(9.1): repos 항목, 저장소 모음 폴더(srcRoot) 자동 찾기,
 //! 뺀 저장소(exportIgnore), 찾은 저장소 캐시(repoCache*). repos 가 비었으면 옛 exportRepos 를 옮겨 쓴다.
 
@@ -43,7 +44,7 @@ impl Scope {
 pub struct ExportState {
     /// 설정에서 처음 한 번 읽었는지.
     loaded: bool,
-    /// 저장소 목록(1.0.5 repos 항목: path·branch·featureBranch·checked).
+    /// 저장소 목록(1.0.5 repos 항목: path·branch·featureBranch(첫 값)·featureBranches·checked).
     repos: Vec<Value>,
     new_repo: String,
     scope: Scope,
@@ -171,11 +172,15 @@ fn pump_branches(st: &mut AppState, ctx: &egui::Context) {
         let mut changed = false;
         for e in st.export.repos.iter_mut() {
             let k = path_key(entry_path(e));
-            let fb = e.get("featureBranch").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let sel = entry_features(e);
             if let Some(info) = st.export.branches.get(&k) {
                 if let Some(cur) = &info.current {
-                    if !info.list.iter().any(|n| *n == fb) {
-                        e["featureBranch"] = json!(cur);
+                    let mut kept: Vec<String> = sel.iter().filter(|n| info.list.iter().any(|l| l == *n)).cloned().collect();
+                    if kept.is_empty() {
+                        kept = vec![cur.clone()];
+                    }
+                    if kept != sel {
+                        set_features(e, &kept);
                         changed = true;
                     }
                 }
@@ -239,7 +244,38 @@ fn entry_checked(e: &Value) -> bool {
 }
 
 fn new_entry(path: &str) -> Value {
-    json!({"path": path, "branch": "auto", "featureBranch": "", "checked": true})
+    json!({"path": path, "branch": "auto", "featureBranch": "", "featureBranches": [], "checked": true})
+}
+
+/// 항목에 고른 작업 브랜치들. featureBranches 배열이 우선이고, 옛 앱이 featureBranch 만 바꾼 경우와 옛 자료(featureBranch 만 있음)도 받는다.
+fn entry_features(e: &Value) -> Vec<String> {
+    let old = e.get("featureBranch").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let mut out: Vec<String> = Vec::new();
+    if let Some(a) = e.get("featureBranches").and_then(|x| x.as_array()) {
+        for s in a.iter().filter_map(|x| x.as_str()) {
+            let s = s.trim();
+            if !s.is_empty() && !out.iter().any(|o| o == s) {
+                out.push(s.to_string());
+            }
+        }
+    }
+    if out.is_empty() {
+        if !old.is_empty() {
+            out.push(old);
+        }
+        return out;
+    }
+    // 이 앱은 featureBranch 를 늘 배열의 첫 값으로 저장한다. 다르면 옛 앱이 featureBranch 만 바꾼 것이니 그 값 하나(비웠으면 없음)를 따른다.
+    if out[0] != old {
+        return if old.is_empty() { Vec::new() } else { vec![old] };
+    }
+    out
+}
+
+/// 고른 작업 브랜치들을 저장한다. 옛 필드 featureBranch 는 늘 첫 값(없으면 "")으로 맞춘다.
+fn set_features(e: &mut Value, v: &[String]) {
+    e["featureBranches"] = json!(v);
+    e["featureBranch"] = json!(v.first().cloned().unwrap_or_default());
 }
 
 /// 설정 배열을 목록으로(파워셸이 원소 하나를 값 하나로 쓴 경우도 받는다).
@@ -251,7 +287,7 @@ fn as_list(v: Option<&Value>) -> Vec<Value> {
     }
 }
 
-/// 1.0.5 get_repo_entries: 문자열·객체 항목을 path·branch·featureBranch·checked 객체로 맞춘다.
+/// 1.0.5 get_repo_entries: 문자열·객체 항목을 path·branch·featureBranch(첫 값)·featureBranches(여러 개)·checked 객체로 맞춘다.
 /// repos 가 비었으면 옛 exportRepos 를 옮겨 쓴다(1.0.5 read_settings).
 fn read_entries(settings: &Value) -> Vec<Value> {
     let mut raw: Vec<Value> = as_list(settings.get("repos")).into_iter().filter(|x| !x.is_null() && x.as_str() != Some("")).collect();
@@ -265,7 +301,10 @@ fn read_entries(settings: &Value) -> Vec<Value> {
                 let s = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let branch = if s("branch").is_empty() { "auto".to_string() } else { s("branch") };
                 let checked = m.get("checked").and_then(|v| v.as_bool()).unwrap_or(true);
-                Some(json!({"path": s("path"), "branch": branch, "featureBranch": s("featureBranch"), "checked": checked}))
+                let mut ent = json!({"path": s("path"), "branch": branch, "featureBranch": "", "featureBranches": [], "checked": checked});
+                let feats = entry_features(&Value::Object(m.clone()));
+                set_features(&mut ent, &feats);
+                Some(ent)
             }
             _ => None,
         })
@@ -518,7 +557,8 @@ fn drop_entries(st: &mut AppState, ignored: &[String], missing: &[String]) {
         }
         let s = |key: &str| e.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
         let branch = if s("branch").is_empty() { "auto".to_string() } else { s("branch") };
-        saved.insert(p.to_string(), json!({"branch": branch, "featureBranch": s("featureBranch"), "checked": entry_checked(e)}));
+        let feats = entry_features(e);
+        saved.insert(p.to_string(), json!({"branch": branch, "featureBranch": feats.first().cloned().unwrap_or_default(), "featureBranches": feats, "checked": entry_checked(e)}));
     }
     st.save_setting("exportRemovedEntries", Value::Object(saved));
     // 뺀 저장소는 [다시 찾기]에서 다시 들어오지 않게 기억한다.
@@ -673,7 +713,10 @@ fn restore_ignored(st: &mut AppState, paths: Vec<String>) {
                 let s = |k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let branch = if s("branch").is_empty() { "auto".to_string() } else { s("branch") };
                 let checked = o.get("checked").and_then(|v| v.as_bool()).unwrap_or(true);
-                st.export.repos.push(json!({"path": p, "branch": branch, "featureBranch": s("featureBranch"), "checked": checked}));
+                let feats = entry_features(&Value::Object(o.clone()));
+                let mut ent = json!({"path": p, "branch": branch, "featureBranch": "", "featureBranches": [], "checked": checked});
+                set_features(&mut ent, &feats);
+                st.export.repos.push(ent);
                 known.insert(key);
                 restored.push(p.clone());
             }
@@ -758,6 +801,12 @@ pub fn ui(st: &mut AppState, ui: &mut egui::Ui) {
         let ex = &mut st.export;
         let total = ex.repos.len();
         let checked = ex.repos.iter().filter(|e| entry_checked(e)).count();
+        // 작업 브랜치 범위의 번들 개수: 체크한 저장소마다 고른 브랜치 수의 합(고르지 않은 저장소는 0).
+        let make_n = if ex.scope == Scope::Feature {
+            ex.repos.iter().filter(|e| entry_checked(e)).map(|e| entry_features(e).len()).sum::<usize>()
+        } else {
+            checked
+        };
         widgets::head(ui, "번들 만들기", "체크한 저장소마다 번들 파일을 만듭니다. 지난번 이후 달라진 것만 담는 방식이 기본입니다.");
 
         // 오른쪽 열: 내보내기 설정 + 맨 아래 실행 상자
@@ -823,7 +872,7 @@ pub fn ui(st: &mut AppState, ui: &mut egui::Ui) {
                     widgets::small(ui, "파일을 만들지 않고 무엇이 담길지만 미리 볼 수 있습니다.");
                 }
                 ui.add_space(4.0);
-                let label = if checked > 0 { format!("체크한 {}개 번들 만들기", checked) } else { "번들 만들기".to_string() };
+                let label = if checked > 0 { format!("체크한 {}개 번들 만들기", make_n) } else { "번들 만들기".to_string() };
                 if widgets::primary_full(ui, &label, !busy && checked > 0).clicked() {
                     want_make = true;
                 }
@@ -1008,11 +1057,11 @@ pub fn ui(st: &mut AppState, ui: &mut egui::Ui) {
                                 let missing = ex.branches.get(&path_key(&p)).is_some_and(|i| !i.exists);
                                 let name = Path::new(&p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.clone());
                                 let dir = Path::new(&p).parent().map(|d| d.display().to_string()).unwrap_or_default();
-                                let fb = e.get("featureBranch").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let fbs: Vec<String> = entry_features(e);
                                 let info = ex.branches.get(&path_key(&p));
                                 // 아직 읽지 않은 저장소는 다음 읽기에 들어가므로 읽는 중으로 보인다.
                                 let reading = info.is_none() && !p.is_empty();
-                                let mut pick: Option<String> = None;
+                                let mut pick: Option<Vec<String>> = None;
                                 {
                                     let box_r = egui::Rect::from_min_size(egui::pos2(row.left() + 2.0, row.top()), egui::vec2(CHK_W, row.height()));
                                     let resp = ui.interact(box_r, ui.scope_id().with(("chk", i)), egui::Sense::click());
@@ -1037,22 +1086,49 @@ pub fn ui(st: &mut AppState, ui: &mut egui::Ui) {
                                     } else if info.map_or(true, |i| i.list.is_empty()) {
                                         ui.label(RichText::new("feature 없음").size(12.0).color(theme::IDLE));
                                     } else if let Some(info) = info {
-                                        let shown = if fb.is_empty() { "고르기".to_string() } else { fb.clone() };
-                                        let cb = egui::ComboBox::from_id_salt(("export_fb", i)).selected_text(RichText::new(shown).size(12.0)).width(br_w - 8.0).truncate().show_ui(ui, |ui| {
-                                            for n in &info.list {
-                                                if ui.selectable_label(*n == fb, n.as_str()).clicked() {
-                                                    pick = Some(n.clone());
+                                        let shown = match fbs.len() {
+                                            0 => "고르기".to_string(),
+                                            1 => fbs[0].clone(),
+                                            n => format!("{} 외 {}", fbs[0], n - 1),
+                                        };
+                                        let cb = egui::ComboBox::from_id_salt(("export_fb", i))
+                                            .selected_text(RichText::new(shown).size(12.0))
+                                            .width(br_w - 8.0)
+                                            .truncate()
+                                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                            .show_ui(ui, |ui| {
+                                                let mut cur = fbs.clone();
+                                                let mut changed = false;
+                                                for n in &info.list {
+                                                    let mut on = cur.iter().any(|x| x == n);
+                                                    if ui.checkbox(&mut on, n.as_str()).changed() {
+                                                        if on {
+                                                            cur.push(n.clone());
+                                                        } else {
+                                                            cur.retain(|x| x != n);
+                                                        }
+                                                        changed = true;
+                                                    }
                                                 }
-                                            }
-                                        });
-                                        if !fb.is_empty() {
-                                            cb.response.on_hover_text(fb.as_str());
+                                                if changed {
+                                                    // info.list 순서를 따르고, 목록에 없는 것은 뒤에 그대로 둔다.
+                                                    let mut sorted: Vec<String> = info.list.iter().filter(|n| cur.iter().any(|x| x == *n)).cloned().collect();
+                                                    for x in &cur {
+                                                        if !info.list.iter().any(|n| n == x) {
+                                                            sorted.push(x.clone());
+                                                        }
+                                                    }
+                                                    pick = Some(sorted);
+                                                }
+                                            });
+                                        if !fbs.is_empty() {
+                                            cb.response.on_hover_text(fbs.join("\n"));
                                         }
                                     }
                                 });
                                 }
-                                if let Some(n) = pick {
-                                    e["featureBranch"] = json!(n);
+                                if let Some(v) = pick {
+                                    set_features(e, &v);
                                     save_checks = true;
                                 }
                                 widgets::cell(ui, row, st_x, st_w, |ui| {
@@ -1208,24 +1284,41 @@ fn start_refresh(st: &mut AppState) {
     });
 }
 
-/// 저장소마다 고른 작업 브랜치(path_key → 이름).
-fn feature_map(st: &AppState) -> HashMap<String, String> {
-    st.export
-        .repos
-        .iter()
-        .map(|e| (path_key(entry_path(e)), e.get("featureBranch").and_then(|v| v.as_str()).unwrap_or("").trim().to_string()))
-        .collect()
+/// 저장소마다 고른 작업 브랜치들(path_key → 이름 목록).
+fn feature_map(st: &AppState) -> HashMap<String, Vec<String>> {
+    st.export.repos.iter().map(|e| (path_key(entry_path(e)), entry_features(e))).collect()
+}
+
+/// 체크한 저장소 순서대로 (저장소 경로, 작업 브랜치) 쌍 목록. 번들은 쌍마다 하나씩 만든다.
+fn feature_jobs(st: &AppState, repos: &[String]) -> Vec<(String, String)> {
+    let feats = feature_map(st);
+    let mut jobs: Vec<(String, String)> = Vec::new();
+    for r in repos {
+        if let Some(v) = feats.get(&path_key(r)) {
+            for f in v {
+                jobs.push((r.clone(), f.clone()));
+            }
+        }
+    }
+    jobs
 }
 
 /// 체크한 저장소마다 작업 브랜치를 골랐고 이름이 규칙에 맞는지 본다. 아니면 알림을 띄우고 false.
-fn check_features(st: &mut AppState, repos: &[String], feats: &HashMap<String, String>) -> bool {
+fn check_features(st: &mut AppState, repos: &[String], feats: &HashMap<String, Vec<String>>) -> bool {
     let name_of = |r: &String| Path::new(r).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| r.clone());
     let none: Vec<String> = repos.iter().filter(|r| feats.get(&path_key(r)).map_or(true, |f| f.is_empty())).map(name_of).collect();
     if !none.is_empty() {
         st.notice = format!("작업 브랜치를 고르지 않은 저장소가 있습니다: {}", none.join(", "));
         return false;
     }
-    let bad: Vec<String> = repos.iter().filter(|r| !name_ok(&feats[&path_key(r)])).map(|r| format!("{} ({})", name_of(r), feats[&path_key(r)])).collect();
+    let mut bad: Vec<String> = Vec::new();
+    for r in repos {
+        if let Some(v) = feats.get(&path_key(r)) {
+            for f in v.iter().filter(|f| !name_ok(f)) {
+                bad.push(format!("{} ({})", name_of(r), f));
+            }
+        }
+    }
     if !bad.is_empty() {
         st.notice = format!("브랜치 이름이 규칙에 맞지 않습니다: {}  ({})", bad.join(", "), NAME_RULE_TEXT);
         return false;
@@ -1251,26 +1344,28 @@ fn start_make(st: &mut AppState) {
     if scope == "feature" && !check_features(st, &repos, &feats) {
         return;
     }
+    let jobs = if scope == "feature" { feature_jobs(st, &repos) } else { Vec::new() };
     st.save_setting("exportDir", json!(out_dir.clone()));
     // 시작하는 순간에도 대상 저장소의 브랜치 정보를 한 번 다시 읽어 목록을 최신으로 맞춘다(만드는 동안 뒤에서 읽는다).
     st.export.branch_need.extend(repos.iter().cloned());
     let base: Option<String> = if base_text.is_empty() { None } else { Some(base_text) };
     st.spawn("번들 만들기", move |p: &Progress| -> Apply {
         let mut outs: Vec<Outcome> = Vec::new();
-        let total = repos.len();
-        for (i, repo) in repos.iter().enumerate() {
+        let items: Vec<(String, String)> = if scope == "feature" { jobs } else { repos.iter().map(|r| (r.clone(), String::new())).collect() };
+        let total = items.len();
+        for (i, (repo, feature)) in items.iter().enumerate() {
             if p.cancelled() {
                 break;
             }
-            let tag = format!("({}/{}) {}", i + 1, total, repo);
             if scope == "feature" {
-                // 1.0.5 와 같게 서버 최신화 없이 지금 로컬 브랜치로 만든다(서버에 못 붙는 PC 에서도 만들 수 있다).
+                // 1.0.5 와 같게 서버 최신화 없이 지금 로컬 브랜치로 만든다(서버에 못 붙는 PC 에서도 만들 수 있다). (저장소, 브랜치) 쌍마다 번들 하나.
+                let tag = format!("({}/{}) {} [{}]", i + 1, total, repo, feature);
                 p.set(format!("{} 번들 만드는 중", tag));
-                let feature = feats.get(&path_key(repo)).cloned().unwrap_or_default();
-                let o = create::create_feature(repo, &feature, &out_dir, full);
+                let o = create::create_feature(repo, feature, &out_dir, full);
                 common::record(&o, repo, o.file.as_deref());
                 outs.push(o);
             } else {
+                let tag = format!("({}/{}) {}", i + 1, total, repo);
                 // 1.0.5 와 같게 번들을 만들기 앞에 서버 최신화(origin 추적 참조·기준 브랜치 포함 로컬 브랜치 갱신)를 먼저 한다. 최신화가 멈추면 그 저장소의 번들은 만들지 않는다.
                 p.set(format!("{} 서버 최신화 후 번들 만드는 중", tag));
                 for o in export::export_refreshed(repo, &out_dir, &scope, base.as_deref(), full) {
@@ -1336,6 +1431,7 @@ fn start_preview(st: &mut AppState) {
     let feats = feature_map(st);
     let base_text = st.export.base_branch.trim().to_string();
     let full = st.export.full || scope == "feature";
+    // (jobs 는 아래 검사 뒤에 만든다)
     if repos.is_empty() {
         st.notice = "체크한 저장소가 없습니다. 목록에 저장소를 넣고 체크해 주세요.".into();
         return;
@@ -1343,19 +1439,26 @@ fn start_preview(st: &mut AppState) {
     if scope == "feature" && !check_features(st, &repos, &feats) {
         return;
     }
+    let jobs = if scope == "feature" { feature_jobs(st, &repos) } else { Vec::new() };
     // 미리보기를 시작하는 순간에도 대상 저장소의 브랜치 정보를 한 번 다시 읽는다.
     st.export.branch_need.extend(repos.iter().cloned());
     let base: Option<String> = if base_text.is_empty() { None } else { Some(base_text) };
     st.spawn("미리보기", move |p: &Progress| -> Apply {
         let mut lines: Vec<String> = Vec::new();
-        let total = repos.len();
-        for (i, repo) in repos.iter().enumerate() {
+        // 작업 브랜치 범위는 (저장소, 브랜치) 쌍마다, 아니면 저장소마다 미리본다.
+        let items: Vec<(String, String)> = if scope == "feature" { jobs } else { repos.iter().map(|r| (r.clone(), String::new())).collect() };
+        let total = items.len();
+        for (i, (repo, feature)) in items.iter().enumerate() {
             if p.cancelled() {
                 break;
             }
-            p.set(format!("미리보기 ({}/{}) {}", i + 1, total, repo));
-            lines.push(format!("[{}]", repo));
-            let feature = feats.get(&path_key(repo)).cloned().unwrap_or_default();
+            if scope == "feature" {
+                p.set(format!("미리보기 ({}/{}) {} [{}]", i + 1, total, repo, feature));
+                lines.push(format!("[{}] {}", repo, feature));
+            } else {
+                p.set(format!("미리보기 ({}/{}) {}", i + 1, total, repo));
+                lines.push(format!("[{}]", repo));
+            }
             let br: Option<&str> = if scope == "feature" { Some(feature.as_str()) } else { base.as_deref() };
             match export_preview::preview(repo, &scope, br, full) {
                 Ok(v) => lines.extend(v.into_iter().map(|l| format!("  {}", l))),
