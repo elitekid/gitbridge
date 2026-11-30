@@ -1,5 +1,7 @@
 //! 작업 PC → 원본 feature·hotfix 번들 만들기(1.0.5 create.py).
-//! 기본은 origin 기준 브랜치에서 갈라진 지점(merge-base) 뒤만 담고, 전체 옵션을 켜야 전체 이력을 담는다. 지난번 위치 표식(refs/oqms-export/<브랜치>)은 검증 뒤에 옮기기만 한다.
+//! 기본은 origin 기준 브랜치에서 갈라진 지점(merge-base) 뒤만 담는다. 기준은 origin/develop·test·production·main·master 가운데
+//! merge-base 뒤 커밋이 가장 적은 것을 고른다(같으면 이 순서). 전체 옵션을 켜면 전체 이력을 담고, 기준을 못 잡으면 옵션 없이도
+//! 전체 이력으로 만든다: origin 기준 브랜치가 하나도 없을 때, 어느 기준과도 공통 조상이 없을 때, 브랜치 끝이 이미 가장 가까운 기준에 들어 있을 때. 지난번 위치 표식(refs/oqms-export/<브랜치>)은 검증 뒤에 옮기기만 한다.
 
 use crate::export::{absolute_out_dir, count, ensure_out_dir, log_lines, MARK_ROOT};
 use crate::gitrun::{acquire_export_lock, ExportLock, Git};
