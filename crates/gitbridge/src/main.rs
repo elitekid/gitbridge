@@ -162,7 +162,13 @@ fn run(cmd: &str, rest: &[String]) -> Result<ExitCode, String> {
             let a = parse(rest, &["bundle", "dest"], &[])?;
             let (bundle, dest) = (a.need("bundle")?, a.need("dest")?);
             init_log(a.flag("json"));
+            // 원래 있던 폴더는 복원이 손대지 않고 멈추니, 이번에 만든 저장소에만 유지보수를 돌린다.
+            let existed = std::path::Path::new(dest).exists();
             let o = restore::restore_new_repository(bundle, dest);
+            // 번들을 받을 때 끈 자동 유지보수를 끝에 한 번 돌린다(결과에는 영향 없음, 저장소가 없으면 건너뜀).
+            if !existed {
+                apply::run_auto_maintenance(dest);
+            }
             record(&o, dest, Some(bundle));
             Ok(show(&o, a.flag("json")))
         }
